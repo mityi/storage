@@ -25,16 +25,37 @@ public final class Main extends TableGrpc.TableImplBase {
     @Override
     public void get(Key key, StreamObserver<Row> reply) {
         try {
-            Row row = store.get(key.getId());
-            if (row == null) {
-                reply.onError(Status.NOT_FOUND.asRuntimeException());
-                return;
-            }
-            reply.onNext(row);
-            reply.onCompleted();
+            sendRow(reply, store.get(key.getId()));
         } catch (Exception error) {
             fail(reply, error);
         }
+    }
+
+    @Override
+    public void update(UpdateRow patch, StreamObserver<Row> reply) {
+        try {
+            sendRow(reply, store.update(patch));
+        } catch (Exception error) {
+            fail(reply, error);
+        }
+    }
+
+    @Override
+    public void delete(Key key, StreamObserver<Row> reply) {
+        try {
+            sendRow(reply, store.delete(key.getId()));
+        } catch (Exception error) {
+            fail(reply, error);
+        }
+    }
+
+    private void sendRow(StreamObserver<Row> reply, Row row) {
+        if (row == null) {
+            reply.onError(Status.NOT_FOUND.asRuntimeException());
+            return;
+        }
+        reply.onNext(row);
+        reply.onCompleted();
     }
 
     @Override

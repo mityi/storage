@@ -23,6 +23,25 @@ rpc Get '{"id":"book"}'
 Restart and repeat Get. Without grpcurl, see the Java client in
 [StoreTest](src/test/java/lab/StoreTest.java).
 
+## Update and delete by ID
+
+Run these after the example above. Put replaces a whole row or creates it.
+Update changes only supplied fields of an existing row and returns the result.
+Explicit zero, false and empty strings overwrite previous values. The ID
+identifies the row and cannot be changed. Delete returns the removed row.
+
+```sh
+rpc Update '{"id":"book","count":0,"active":false}'
+rpc Select '{"active":{"values":[{"flag":false}]}}'
+rpc Delete '{"id":"book"}'
+rpc Get '{"id":"book"}'  # NOT_FOUND
+```
+
+Update and Delete return NOT_FOUND for missing IDs. Blank IDs and updates
+without fields return INVALID_ARGUMENT. The store holds one lock for the
+whole operation. Delete removes the RocksDB key and the Arrow index entry.
+Old slots from updates and deletes consume memory until restart.
+
 ## Follow one request
 
 1. [database.proto](src/main/proto/database.proto) defines a single table.
@@ -80,6 +99,30 @@ field supports EQ only. Negation applies after comparison. Strings use Java
 case-sensitive ordering and prices use Double.compare semantics. Invalid
 filters return INVALID_ARGUMENT. An empty rows list means no matches.
 
+## Order and limit
+
+Select the second and third active books by descending price. For equal
+prices, sort by name ascending, then by ID ascending.
+
+```sh
+rpc Select '{
+  "active":{"values":[{"flag":true}]},
+  "order":[{"field":"PRICE","direction":"DESC"},{"field":"NAME"}],
+  "limit":{"offset":1,"count":2}
+}'
+```
+
+Select filters first, sorts in the order listed, skips offset rows and
+returns up to count rows. Fields are ID, NAME, COUNT, PRICE and ACTIVE.
+ASC is the default direction. DESC reverses only its own column. Names
+use case-sensitive Java ordering, false precedes true, and IDs use UTF-8
+byte order. ID ascending breaks ties and is the default without order.
+
+Offset defaults to zero. Omit count for all remaining rows. Zero count
+or an offset past the last match returns an empty result. Negative values
+and unknown order enums return INVALID_ARGUMENT. Each page is a separate
+request, so intervening writes can shift rows across pages.
+
 ## Limitations and practical workarounds
 
 - **Memory and startup.** All rows must fit in one Arrow batch. Budget for
@@ -91,8 +134,8 @@ filters return INVALID_ARGUMENT. An empty rows list means no matches.
   restart reloads only current versions. This helps with update churn but
   cannot shrink the live dataset. A future compactor could copy current slots
   into fresh vectors and swap the index under the lock.
-- **Query cost.** Each Select checks all live IDs and sorts matches by UTF-8
-  ID. It evaluates one position at a time. A single store lock blocks other
+- **Query cost.** For a nonzero page, Select scans all live IDs and sorts all
+  matches in memory before applying the limit. A limit bounds response rows only. It evaluates one position at a time. A single store lock blocks other
   requests during the scan. Use selective predicates to reduce result size.
   They do not reduce the number of IDs visited. One unary response must fit
   in memory and within gRPC message limits.

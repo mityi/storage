@@ -12,18 +12,52 @@ message Row {
 }
 message Key { string id = 1; }
 
+// Omitted fields keep their current values, including when others are reset.
+message UpdateRow {
+  string id = 1;
+  optional string name = 2;
+  optional int32 count = 3;
+  optional double price = 4;
+  optional bool active = 5;
+}
+
 service Table {
+  rpc Update(UpdateRow) returns (Row);
+  rpc Delete(Key) returns (Row); // Returns the removed row.
   rpc Put(Row) returns (Row);
   rpc Get(Key) returns (Row);
   rpc Select(SelectRow) returns (SelectResult);
 }
 
-// Present fields are combined with AND. An empty request selects all rows.
+// Present filters are combined with AND. An empty request selects all rows.
 message SelectRow {
   SelectWhere name = 1;
   SelectWhere count = 2;
   SelectWhere price = 3;
   SelectWhere active = 4;
+  Limit limit = 5;
+  repeated Order order = 6; // First field has highest priority.
+}
+
+message Limit {
+  optional int32 count = 1; // Omit for all remaining rows. Zero returns none.
+  int32 offset = 2; // Rows to skip after sorting.
+}
+
+message Order {
+  enum Field {
+    ID = 0;
+    NAME = 1;
+    COUNT = 2;
+    PRICE = 3;
+    ACTIVE = 4;
+  }
+  enum Direction {
+    ASC = 0;
+    DESC = 1;
+  }
+  Field field = 1;
+  Direction direction = 2;
 }
 
 message SelectWhere {

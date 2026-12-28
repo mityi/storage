@@ -37,14 +37,53 @@ final class ArrowTable implements AutoCloseable {
 
     SelectResult select(SelectRow query) {
         var matches = Filters.compile(query, this);
+        var order = ordering(query);
+        var limit = query.getLimit();
+        if (limit.getOffset() < 0 || limit.getCount() < 0)
+            throw new IllegalArgumentException("Limit count and offset must be nonnegative");
+        if (limit.hasCount() && limit.getCount() == 0) return SelectResult.getDefaultInstance();
+
         var rows = new ArrayList<Row>();
         // Only the index knows which version of each ID is current.
         positions.forEach((id, i) -> {
             if (matches.test(i)) rows.add(read(id, i));
         });
-        // Preserve the original RocksDB ordering without reading disk.
-        rows.sort(Comparator.comparing(Row::getIdBytes, ByteString.unsignedLexicographicalComparator()));
-        return SelectResult.newBuilder().addAllRows(rows).build();
+        // A page is meaningful only after all matching rows are ordered.
+        rows.sort(order);
+        int start = Math.min(limit.getOffset(), rows.size());
+        int remaining = rows.size() - start;
+        int count = limit.hasCount() ? Math.min(limit.getCount(), remaining) : remaining;
+        return SelectResult.newBuilder().addAllRows(rows.subList(start, start + count)).build();
+    }
+
+    private static Comparator<Row> ordering(SelectRow query) {
+        Comparator<Row> byId = Comparator.comparing(Row::getIdBytes,
+                ByteString.unsignedLexicographicalComparator());
+        if (query.getOrderCount() == 0) return byId;
+
+        Comparator<Row> result = (a, b) -> 0;
+        for (Order order : query.getOrderList()) {
+            Comparator<Row> column = switch (order.getField()) {
+                case ID -> byId;
+                case NAME -> Comparator.comparing(Row::getName);
+                case COUNT -> Comparator.comparingInt(Row::getCount);
+                case PRICE -> Comparator.comparingDouble(Row::getPrice);
+                case ACTIVE -> Comparator.comparing(Row::getActive);
+                case UNRECOGNIZED -> throw new IllegalArgumentException("Unknown order field");
+            };
+            result = result.thenComparing(switch (order.getDirection()) {
+                case ASC -> column;
+                case DESC -> column.reversed();
+                case UNRECOGNIZED -> throw new IllegalArgumentException("Unknown order direction");
+            });
+        }
+        // Equal sort keys must have a stable order across pages and restarts.
+        return result.thenComparing(byId);
+    }
+
+    void delete(String id) {
+        // Both Get and Select use this index. Restart reclaims the old slot.
+        positions.remove(id);
     }
 
     void put(Row row) {

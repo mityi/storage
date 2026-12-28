@@ -57,6 +57,33 @@ final class Store implements AutoCloseable {
         ready = true;
     }
 
+    // Keep the lock across the entire read-modify-write.
+    synchronized Row update(UpdateRow patch) throws RocksDBException {
+        if (!patch.hasName() && !patch.hasCount() && !patch.hasPrice() && !patch.hasActive())
+            throw new IllegalArgumentException("Provide at least one field to update");
+        Row current = get(patch.getId());
+        if (current == null) return null;
+
+        var builder = current.toBuilder();
+        if (patch.hasName()) builder.setName(patch.getName());
+        if (patch.hasCount()) builder.setCount(patch.getCount());
+        if (patch.hasPrice()) builder.setPrice(patch.getPrice());
+        if (patch.hasActive()) builder.setActive(patch.getActive());
+        Row updated = builder.build();
+        put(updated);
+        return updated;
+    }
+
+    synchronized Row delete(String id) throws RocksDBException {
+        Row current = get(id);
+        if (current == null) return null;
+        disk.delete(current.getIdBytes().toByteArray());
+        ready = false;
+        table.delete(id);
+        ready = true;
+        return current;
+    }
+
     synchronized Row get(String id) {
         requireReady();
         validate(id);

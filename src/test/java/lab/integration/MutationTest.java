@@ -1,8 +1,17 @@
-package lab;
+package lab.integration;
 
 import io.grpc.*;
+import lab.Key;
+import lab.Main;
+import lab.Row;
+import lab.SelectRow;
+import lab.TableGrpc;
+import lab.UpdateRow;
+import lab.application.Store;
+import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
+
 import static org.junit.Assert.*;
 
 public class MutationTest {
@@ -15,18 +24,18 @@ public class MutationTest {
         var patch = UpdateRow.newBuilder().setId("book").setCount(0).setActive(false).build();
         Row expected = book.toBuilder().setCount(0).setActive(false).build();
         var all = SelectRow.getDefaultInstance();
-        try (Store store = new Store(path)) {
+        try (Store store = new Store(new RocksArrowRepository(path))) {
             store.put(book);
             assertEquals(expected, store.update(patch));
             assertEquals(java.util.List.of(expected), store.select(all).getRowsList());
         }
-        try (Store store = new Store(path)) {
+        try (Store store = new Store(new RocksArrowRepository(path))) {
             assertEquals(expected, store.get("book"));
             assertEquals(expected, store.delete("book"));
             assertNull(store.get("book"));
             assertEquals(0, store.select(all).getRowsCount());
         }
-        try (Store store = new Store(path)) {
+        try (Store store = new Store(new RocksArrowRepository(path))) {
             assertNull(store.get("book"));
             store.put(book);
             assertEquals(java.util.List.of(book), store.select(all).getRowsList());
@@ -34,7 +43,7 @@ public class MutationTest {
     }
 
     @Test public void grpcMutationsAndErrors() throws Exception {
-        try (Store store = new Store(temp.newFolder().toString())) {
+        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
             Server server = Main.start(store, 0);
             var channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort()).usePlaintext().build();
             try {

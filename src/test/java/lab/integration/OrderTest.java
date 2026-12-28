@@ -1,14 +1,23 @@
-package lab;
+package lab.integration;
 
+import lab.Limit;
+import lab.Order;
+import lab.Row;
+import lab.SelectRow;
+import lab.SelectWhere;
+import lab.Value;
+import lab.application.Store;
+import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
+
 import static org.junit.Assert.*;
 
 public class OrderTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
     @Test public void filterThenOrderThenPage() throws Exception {
-        try (Store store = new Store(temp.newFolder().toString())) {
+        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
             Row a = Row.newBuilder().setId("a").setName("Z").setActive(true).setPrice(5).build();
             Row b = a.toBuilder().setId("b").build();
             Row c = a.toBuilder().setId("c").setName("A").build();
@@ -32,7 +41,7 @@ public class OrderTest {
     }
 
     @Test public void invalidOptionsFailEvenOnEmptyTable() throws Exception {
-        try (Store store = new Store(temp.newFolder().toString())) {
+        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
             var query = SelectRow.newBuilder();
             assertThrows(IllegalArgumentException.class, () ->
                     store.select(query.setLimit(Limit.newBuilder().setOffset(-1)).build()));

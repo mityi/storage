@@ -1,6 +1,15 @@
-package lab;
+package lab.integration;
 
 import io.grpc.*;
+import lab.Key;
+import lab.Main;
+import lab.Row;
+import lab.SelectRow;
+import lab.SelectWhere;
+import lab.TableGrpc;
+import lab.Value;
+import lab.application.Store;
+import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -15,7 +24,7 @@ public class StoreTest {
                 .setPrice(42.25).setActive(true).build();
         Row second = first.toBuilder().setId("2").build();
         Row updated = first.toBuilder().setName("another name").setActive(false).build();
-        try (Store store = new Store(path)) {
+        try (Store store = new Store(new RocksArrowRepository(path))) {
             store.put(first);
             store.put(second);
             store.put(updated);
@@ -25,7 +34,7 @@ public class StoreTest {
             assertEquals(updated, store.get("1"));
             assertEquals(first.toBuilder().setId("1099").build(), store.get("1099"));
         }
-        try (Store store = new Store(path)) {
+        try (Store store = new Store(new RocksArrowRepository(path))) {
             // Select before any Get proves startup restored the full table.
             assertEquals(1099, store.select(SelectRow.getDefaultInstance()).getRowsCount());
             assertEquals(updated, store.get("1"));
@@ -40,7 +49,7 @@ public class StoreTest {
         var cheap = SelectRow.newBuilder().setPrice(SelectWhere.newBuilder()
                 .setType(SelectWhere.Type.LT).addValues(Value.newBuilder().setDecimal(50))).build();
         for (int pass = 0; pass < 2; pass++) {
-            try (Store store = new Store(path)) {
+            try (Store store = new Store(new RocksArrowRepository(path))) {
                 if (pass == 0) {
                     store.put(old);
                     store.put(latest);
@@ -53,7 +62,7 @@ public class StoreTest {
     }
 
     @Test public void grpcRoundTrip() throws Exception {
-        try (Store store = new Store(temp.newFolder().toString())) {
+        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
             Server server = Main.start(store, 0);
             ManagedChannel channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort())
                     .usePlaintext().build();

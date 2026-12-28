@@ -22,6 +22,7 @@ message UpdateRow {
 }
 
 service Table {
+  rpc Meta(MetaRequest) returns (TableMeta);
   rpc Update(UpdateRow) returns (Row);
   rpc Delete(Key) returns (Row); // Returns the removed row.
   rpc Put(Row) returns (Row);
@@ -85,4 +86,39 @@ message Value {
 
 message SelectResult {
   repeated Row rows = 1;
+}
+
+message MetaRequest {}
+
+message TableMeta {
+  CompactionConfig config = 1;
+  TableStats current = 2;
+  CompactionResult last_compaction = 3; // Absent until work or a failure.
+  int64 last_check_epoch_ms = 4;
+}
+
+message CompactionConfig {
+  int64 interval_ms = 1;
+  double min_obsolete_ratio = 2;
+  int32 max_batches = 3;
+}
+
+message TableStats {
+  int64 live_rows = 1;
+  int64 physical_rows = 2;
+  int64 obsolete_rows = 3;
+  int32 batch_count = 4;
+  int64 allocated_bytes = 5; // Arrow allocator only.
+  double fragmentation = 6;
+}
+
+message CompactionResult {
+  int64 started_epoch_ms = 1;
+  double duration_ms = 2;
+  TableStats before = 3;
+  TableStats after = 4;
+  int32 source_batches = 5;
+  int64 copied_rows = 6;
+  bool success = 7;
+  string error = 8;
 }

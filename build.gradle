@@ -32,3 +32,20 @@ application {
     applicationDefaultJvmArgs = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED']
 }
 test { jvmArgs application.applicationDefaultJvmArgs }
+
+// Standalone benchmark. Normal test runs stay fast.
+tasks.register('benchmark', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'lab.storage.ScanBenchmark'
+    jvmArgs application.applicationDefaultJvmArgs
+    maxHeapSize = '4g'
+}
+
+tasks.register('transferBenchmark', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'lab.storage.TransferBenchmark'
+    jvmArgs application.applicationDefaultJvmArgs
+    maxHeapSize = '4g'
+}

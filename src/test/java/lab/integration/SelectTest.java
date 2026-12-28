@@ -1,15 +1,22 @@
-package lab;
+package lab.integration;
 
+import lab.Row;
+import lab.SelectRow;
+import lab.SelectWhere;
+import lab.Value;
+import lab.application.Store;
+import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-import static org.junit.Assert.*;
+
 import static lab.SelectWhere.Type.*;
+import static org.junit.Assert.*;
 
 public class SelectTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
     @Test public void combineFiltersAndNegateMembership() throws Exception {
-        try (Store store = new Store(temp.newFolder().toString())) {
+        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
             Row a = Row.newBuilder().setId("a").setName("Java").setPrice(5).build();
             Row b = a.toBuilder().setId("b").setName("Kafka").setActive(true).build();
             Row c = a.toBuilder().setId("c").setName("Go").build();
@@ -35,7 +42,7 @@ public class SelectTest {
     }
 
     @Test public void rejectBadFiltersEvenOnEmptyTable() throws Exception {
-        try (Store store = new Store(temp.newFolder().toString())) {
+        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
             var f = SelectWhere.newBuilder().setType(GT).addValues(Value.newBuilder().setFlag(false));
             assertThrows(IllegalArgumentException.class, () -> store.select(SelectRow.newBuilder().setActive(f).build()));
             assertThrows(IllegalArgumentException.class, () -> store.select(SelectRow.newBuilder().setCount(f).build()));

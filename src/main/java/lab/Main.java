@@ -11,12 +11,13 @@ import lab.storage.RocksArrowRepository;
 public final class Main {
     public static Server start(Store store, int port) throws Exception {
         return NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", port))
+                .addService(new lab.grpc.CatalogEndpoint(store))
                 .addService(new TableEndpoint(store)).build().start();
     }
 
     public static void main(String[] args) throws Exception {
         var config = CompactionSettings.from(System.getenv());
-        try (Store store = new Store(new RocksArrowRepository("data"), config)) {
+        try (Store store = new Store(new RocksArrowRepository(System.getenv().getOrDefault("MINIDB_DATA", "data-v2")), config)) {
             Server server = start(store, 50051);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 server.shutdown();

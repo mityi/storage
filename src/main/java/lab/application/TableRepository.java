@@ -1,20 +1,23 @@
 package lab.application;
 
 import java.io.IOException;
-import lab.CompactionConfig;
-import lab.CompactionResult;
-import lab.Row;
-import lab.SelectResult;
-import lab.SelectRow;
-import lab.TableStats;
+import lab.*;
 
-// One Store owns the repository and serializes access to it.
+// Store serializes all access, including catalog changes and maintenance.
 public interface TableRepository extends AutoCloseable {
-    Row find(String id);
-    SelectResult select(SelectRow query);
-    void save(Row row) throws IOException;
-    void remove(String id) throws IOException;
-    TableStats stats();
-    void maintain(CompactionConfig config, CompactionResult.Builder report);
+    final class DuplicateTable extends IllegalArgumentException {
+        public DuplicateTable(String name) { super("Table already exists: " + name); }
+    }
+
+    TableSchema create(CreateTableRequest request) throws IOException;
+    void drop(String table) throws IOException;
+    TableList list();
+    TableSchema schema(String table);
+    Row find(String table, String id);
+    SelectResult select(SelectRequest query);
+    void save(String table, Row row) throws IOException;
+    void remove(String table, String id) throws IOException;
+    TableStats stats(String table);
+    void maintain(String table, CompactionConfig config, CompactionResult.Builder report);
     @Override void close();
 }

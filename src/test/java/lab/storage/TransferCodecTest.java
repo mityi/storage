@@ -1,5 +1,8 @@
 package lab.storage;
 
+import lab.*;
+import static lab.Books.*;
+
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.arrow.memory.RootAllocator;
@@ -20,7 +23,7 @@ public class TransferCodecTest {
             var source = new ArrayList<ArrowBatch>();
             try {
                 TransferBenchmark.populate(source, memory, size, fragmented);
-                var dead = new ArrowBatch(memory);
+                var dead = new ArrowBatch(memory, ArrowSchemaFactory.create(SCHEMA));
                 source.add(dead);
                 dead.invalidate(dead.append(TransferBenchmark.book(42)));
                 for (var codec : TransferCodec.values()) {
@@ -31,12 +34,12 @@ public class TransferCodecTest {
                             var rows = codec.decode(bytes, transfer, received);
                             for (var row : rows) {
                                 if (received.isEmpty() || received.getLast().isFull())
-                                    received.add(new ArrowBatch(transfer));
+                                    received.add(new ArrowBatch(transfer, ArrowSchemaFactory.create(SCHEMA)));
                                 received.getLast().append(row);
                             }
                             TransferBenchmark.verify(received, TransferBenchmark.index(received), size);
                             try (var scanner = new BatchScanner()) {
-                                var result = scanner.scan(received, (batch, i) -> batch.active(i));
+                                var result = scanner.scan(received, (batch, i) -> batch.read(i).getFieldsOrThrow("active").getFlag());
                                 assertEquals(size - (size + 2) / 3, result.size());
                             }
                         } finally {

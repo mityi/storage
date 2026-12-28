@@ -1,13 +1,14 @@
 package lab.storage;
 
+import lab.*;
+import static lab.Books.*;
+
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.ExtensionRegistryLite;
 import java.io.*;
 import java.util.List;
 import java.util.ArrayList;
-import lab.Row;
-import lab.SelectResult;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.*;
 import org.apache.arrow.vector.ipc.ArrowStreamReader;
@@ -41,7 +42,7 @@ enum TransferCodec {
                                    OutputStream out) throws IOException {
         // A writer binds to one root. Load dense buffers by reference and copy
         // only live positions when the source bitmap has holes.
-        try (var staging = new ArrowBatch(memory);
+        try (var staging = new ArrowBatch(memory, ArrowSchemaFactory.create(SCHEMA));
              var writer = new ArrowStreamWriter(staging.vectors(), null, out)) {
             var target = staging.vectors();
             var loader = new VectorLoader(target);
@@ -84,7 +85,7 @@ enum TransferCodec {
             case ARROW_IPC -> {
                 try (var reader = new ArrowStreamReader(in, memory)) {
                     while (reader.loadNextBatch()) {
-                        var batch = new ArrowBatch(memory);
+                        var batch = new ArrowBatch(memory, ArrowSchemaFactory.create(SCHEMA));
                         batches.add(batch);
                         batch.loadDense(reader.getVectorSchemaRoot());
                     }

@@ -5,13 +5,8 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import lab.CompactionConfig;
-import lab.CompactionResult;
-import lab.Row;
-import lab.SelectResult;
-import lab.SelectRow;
-import lab.TableMeta;
-import lab.UpdateRow;
+import lab.*;
+import java.util.HashMap;
 import lab.domain.RowRules;
 
 // Keep the lock across the entire read-modify-write, including partial updates.
@@ -20,8 +15,9 @@ public final class Store implements AutoCloseable {
 
     private final CompactionConfig config;
     private final ScheduledExecutorService worker;
-    private CompactionResult last;
-    private long lastCheck;
+    private final Map<String,CompactionResult> last = new HashMap<>();
+    private final Map<String,Long> checks = new HashMap<>();
+    private int nextTable;
 
     public Store(TableRepository rows) {
         this(rows, CompactionSettings.from(Map.of()));
@@ -37,58 +33,87 @@ public final class Store implements AutoCloseable {
         worker.scheduleWithFixedDelay(this::checkBatches, delay, delay, TimeUnit.MILLISECONDS);
     }
 
-    public synchronized TableMeta meta() {
-        var meta = TableMeta.newBuilder().setConfig(config).setCurrent(rows.stats())
-                .setLastCheckEpochMs(lastCheck);
-        if (last != null) meta.setLastCompaction(last);
+    public synchronized TableSchema create(CreateTableRequest request) throws IOException {
+        return rows.create(request);
+    }
+
+    public synchronized TableList list() { return rows.list(); }
+    public synchronized TableSchema describe(String name) { return rows.schema(name); }
+
+    public synchronized void drop(String name) throws IOException {
+        rows.drop(name);
+        last.remove(name);
+        checks.remove(name);
+    }
+
+    public synchronized TableMeta meta(String name) {
+        var meta = TableMeta.newBuilder().setConfig(config).setCurrent(rows.stats(name))
+                .setLastCheckEpochMs(checks.getOrDefault(name, 0L));
+        if (last.containsKey(name)) meta.setLastCompaction(last.get(name));
         return meta.build();
     }
 
-    // Only the scheduler calls this. The same lock protects scans, writes and close.
+    // One shared work budget. Rotate the first table so busy tables cannot starve others.
     private synchronized void checkBatches() {
         if (worker.isShutdown()) return;
-        lastCheck = System.currentTimeMillis();
-        long start = System.nanoTime();
-        var report = CompactionResult.newBuilder().setStartedEpochMs(lastCheck);
         try {
-            report.setBefore(rows.stats());
-            rows.maintain(config, report);
-            if (report.getSourceBatches() == 0) return; // Preserve last real result.
+            var tables = rows.list().getTablesList();
+            int remaining = config.getMaxBatches();
+            for (int i = 0; i < tables.size() && remaining > 0; i++) {
+                nextTable %= tables.size();
+                String name = tables.get(nextTable++).getTable();
+                remaining -= checkTable(name, remaining);
+            }
+        } catch (RuntimeException error) {
+            error.printStackTrace();
+        }
+    }
+
+    private int checkTable(String name, int remaining) {
+        long now = System.currentTimeMillis();
+        checks.put(name, now);
+        long start = System.nanoTime();
+        var report = CompactionResult.newBuilder().setStartedEpochMs(now).setBefore(rows.stats(name));
+        try {
+            rows.maintain(name, config.toBuilder().setMaxBatches(remaining).build(), report);
+            if (report.getSourceBatches() == 0) return 0;
             report.setSuccess(true);
         } catch (RuntimeException error) {
-            // An uncaught exception would cancel all future checks.
             report.setError(error.getClass().getSimpleName());
             error.printStackTrace();
         }
-        last = report.setAfter(rows.stats()).setDurationMs((System.nanoTime() - start) / 1e6).build();
+        last.put(name, report.setAfter(rows.stats(name)).setDurationMs((System.nanoTime() - start) / 1e6).build());
+        return report.getSourceBatches();
     }
 
-    public synchronized void put(Row row) throws IOException {
-        RowRules.validateId(row.getId());
-        rows.save(row);
+    public synchronized void put(String table, Row row) throws IOException {
+        RowRules.validate(rows.schema(table), row);
+        rows.save(table, row);
     }
 
-    public synchronized Row get(String id) {
+    public synchronized Row get(String table, String id) {
         RowRules.validateId(id);
-        return rows.find(id);
+        return rows.find(table, id);
     }
 
-    public synchronized Row update(UpdateRow patch) throws IOException {
-        RowRules.validatePatch(patch);
-        Row current = get(patch.getId());
+    public synchronized Row update(UpdateRequest patch) throws IOException {
+        String table = patch.getTable();
+        if (patch.getFieldsCount() == 0) throw new IllegalArgumentException("Empty update");
+        RowRules.fields(rows.schema(table), patch.getFieldsMap());
+        Row current = get(table, patch.getId());
         if (current == null) return null;
-        Row updated = RowRules.apply(current, patch);
-        rows.save(updated);
+        Row updated = current.toBuilder().putAllFields(patch.getFieldsMap()).build();
+        rows.save(table, updated);
         return updated;
     }
 
-    public synchronized Row delete(String id) throws IOException {
-        Row current = get(id);
-        if (current != null) rows.remove(id);
+    public synchronized Row delete(String table, String id) throws IOException {
+        Row current = get(table, id);
+        if (current != null) rows.remove(table, id);
         return current;
     }
 
-    public synchronized SelectResult select(SelectRow query) {
+    public synchronized SelectResult select(SelectRequest query) {
         return rows.select(query);
     }
 

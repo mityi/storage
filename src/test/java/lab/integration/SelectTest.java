@@ -1,54 +1,44 @@
 package lab.integration;
 
-import lab.Row;
-import lab.SelectRow;
-import lab.SelectWhere;
-import lab.Value;
+import java.util.List;
+import lab.*;
 import lab.application.Store;
 import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-
-import static lab.SelectWhere.Type.*;
+import static lab.Books.*;
+import static lab.Condition.Type.*;
 import static org.junit.Assert.*;
 
 public class SelectTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-    @Test public void combineFiltersAndNegateMembership() throws Exception {
-        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
-            Row a = Row.newBuilder().setId("a").setName("Java").setPrice(5).build();
-            Row b = a.toBuilder().setId("b").setName("Kafka").setActive(true).build();
-            Row c = a.toBuilder().setId("c").setName("Go").build();
-            store.put(c);
-            store.put(b);
-            store.put(a);
-            var names = SelectWhere.newBuilder()
-                    .addValues(Value.newBuilder().setText("Java"))
-                    .addValues(Value.newBuilder().setText("Kafka"));
-            var query = SelectRow.newBuilder().setName(names);
-            assertEquals(java.util.List.of(a, b), store.select(query.build()).getRowsList());
-            query.setActive(SelectWhere.newBuilder().addValues(Value.newBuilder().setFlag(false)))
-                 .setPrice(SelectWhere.newBuilder().setType(LTE).addValues(Value.newBuilder().setDecimal(5)));
-            assertEquals(java.util.List.of(a), store.select(query.build()).getRowsList());
-            query.setName(names.setNe(true));
-            assertEquals(java.util.List.of(c), store.select(query.build()).getRowsList());
-            var count = SelectWhere.newBuilder().addValues(Value.newBuilder().setInteger(0));
-            for (var op : java.util.List.of(EQ, LT, LTE, GT, GTE)) {
-                query.setCount(count.setType(op));
-                assertEquals(op == LT || op == GT ? 0 : 1, store.select(query.build()).getRowsCount());
-            }
+    private Condition condition(String field, Condition.Type op, Value... values) {
+        return Condition.newBuilder().setField(field).setType(op).addAllValues(List.of(values)).build();
+    }
+
+    @Test public void customSchemaRangesNegationAndId() throws Exception {
+        try (var store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
+            store.create(CreateTableRequest.newBuilder().setTable("cities")
+                    .addFields(field("population", DataType.INT)).addFields(field("region", DataType.STRING)).build());
+            for (int i = 1; i <= 4; i++) store.put("cities", Row.newBuilder().setId("c" + i)
+                    .putFields("region", text("r" + i)).putFields("population", number(i)).build());
+            var query = SelectRequest.newBuilder().setTable("cities")
+                    .addWhere(condition("population", GTE, number(2))).addWhere(condition("population", LT, number(4)))
+                    .addOrder(Order.newBuilder().setField("population").setDirection(Order.Direction.DESC));
+            assertEquals(List.of("c3", "c2"), store.select(query.build()).getRowsList().stream().map(Row::getId).toList());
+            query.addWhere(condition("region", EQ, text("r3"), text("r4")).toBuilder().setNe(true));
+            query.addWhere(condition("id", EQ, text("c2")));
+            assertEquals("c2", store.select(query.build()).getRows(0).getId());
         }
     }
 
-    @Test public void rejectBadFiltersEvenOnEmptyTable() throws Exception {
-        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
-            var f = SelectWhere.newBuilder().setType(GT).addValues(Value.newBuilder().setFlag(false));
-            assertThrows(IllegalArgumentException.class, () -> store.select(SelectRow.newBuilder().setActive(f).build()));
-            assertThrows(IllegalArgumentException.class, () -> store.select(SelectRow.newBuilder().setCount(f).build()));
-            var i = Value.newBuilder().setInteger(1);
-            f.clearValues().addValues(i).addValues(i);
-            assertThrows(IllegalArgumentException.class, () -> store.select(SelectRow.newBuilder().setCount(f).build()));
+    @Test public void rejectInvalidConditionsOnEmptyTable() throws Exception {
+        try (var store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
+            store.create(CREATE);
+            for (var c : List.of(condition("bad", EQ, text("x")), condition("active", GT, flag(true)),
+                    condition("price", GT, number(3)), condition("name", EQ), condition("count", LT, number(1), number(2))))
+                assertThrows(IllegalArgumentException.class, () -> store.select(query().addWhere(c).build()));
         }
     }
 }

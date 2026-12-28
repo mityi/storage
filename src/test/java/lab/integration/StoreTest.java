@@ -1,93 +1,92 @@
 package lab.integration;
 
-import io.grpc.*;
-import lab.Key;
-import lab.Main;
-import lab.Row;
-import lab.SelectRow;
-import lab.SelectWhere;
-import lab.TableGrpc;
-import lab.Value;
+import java.io.IOException;
+import lab.*;
 import lab.application.Store;
 import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-
+import org.rocksdb.RocksDB;
+import static lab.Books.*;
 import static org.junit.Assert.*;
 
 public class StoreTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-    @Test public void fullTableAndRestart() throws Exception {
+    @Test public void tablesSurviveRestartAndDropIsIsolated() throws Exception {
         String path = temp.newFolder().toString();
-        Row first = Row.newBuilder().setId("1").setName("猫").setCount(-1)
-                .setPrice(42.25).setActive(true).build();
-        Row second = first.toBuilder().setId("2").build();
-        Row updated = first.toBuilder().setName("another name").setActive(false).build();
-        try (Store store = new Store(new RocksArrowRepository(path))) {
-            store.put(first);
-            store.put(second);
-            store.put(updated);
-            assertEquals(updated, store.get("1"));
-            assertEquals(second, store.get("2"));
-            for (int i = 3; i < 1100; i++) store.put(first.toBuilder().setId("" + i).build());
-            assertEquals(updated, store.get("1"));
-            assertEquals(first.toBuilder().setId("1099").build(), store.get("1099"));
+        String id = "shared/猫";
+        Row book = book(id).putFields("name", text("猫".repeat(4000))).build();
+        var users = CreateTableRequest.newBuilder().setTable("users").addFields(field("age", DataType.INT)).build();
+        Row user = Row.newBuilder().setId(id).putFields("age", number(28)).build();
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            store.create(CREATE);
+            store.create(users);
+            store.put("users", user);
+            store.put("books", book);
         }
-        try (Store store = new Store(new RocksArrowRepository(path))) {
-            // Select before any Get proves startup restored the full table.
-            assertEquals(1099, store.select(SelectRow.getDefaultInstance()).getRowsCount());
-            assertEquals(updated, store.get("1"));
-            assertEquals(second, store.get("2"));
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            assertEquals(2, store.list().getTablesCount());
+            assertEquals(book, store.get("books", id));
+            assertEquals(user, store.get("users", id));
+            long oldId = store.describe("books").getTableId();
+            store.drop("books");
+            assertTrue(store.create(CREATE).getTableId() > oldId);
+            assertNull(store.get("books", id));
+            assertEquals(0, store.meta("books").getCurrent().getLiveRows());
+        }
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            assertNull(store.get("books", id));
+            assertEquals(user, store.get("users", id));
+            assertEquals(1, store.meta("users").getCurrent().getLiveRows());
         }
     }
 
-    @Test public void onlyLatestVersionMatchesBeforeAndAfterRestart() throws Exception {
+    @Test public void dropDoesNotDeleteAdjacentTablesOrRecycledIds() throws Exception {
         String path = temp.newFolder().toString();
-        Row old = Row.newBuilder().setId("1").setPrice(30).build();
-        Row latest = old.toBuilder().setPrice(70).setName("猫".repeat(4000)).build();
-        var cheap = SelectRow.newBuilder().setPrice(SelectWhere.newBuilder()
-                .setType(SelectWhere.Type.LT).addValues(Value.newBuilder().setDecimal(50))).build();
-        for (int pass = 0; pass < 2; pass++) {
-            try (Store store = new Store(new RocksArrowRepository(path))) {
-                if (pass == 0) {
-                    store.put(old);
-                    store.put(latest);
-                }
-                assertEquals(0, store.select(cheap).getRowsCount());
-                assertEquals(java.util.List.of(latest), store.select(SelectRow.getDefaultInstance()).getRowsList());
-                assertEquals(latest, store.get("1"));
+        var row = Row.newBuilder().setId("same").build();
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            for (String name : java.util.List.of("a", "ab", "abc")) {
+                store.create(CreateTableRequest.newBuilder().setTable(name).build());
+                store.put(name, row);
             }
+            store.drop("ab");
+        }
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            assertEquals(row, store.get("a", "same"));
+            assertEquals(row, store.get("abc", "same"));
+            assertThrows(java.util.NoSuchElementException.class, () -> store.describe("ab"));
+            var recreated = store.create(CreateTableRequest.newBuilder().setTable("ab").build());
+            assertEquals(4, recreated.getTableId());
+            assertNull(store.get("ab", "same"));
         }
     }
 
-    @Test public void grpcRoundTrip() throws Exception {
-        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
-            Server server = Main.start(store, 0);
-            ManagedChannel channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort())
-                    .usePlaintext().build();
-            try {
-                var client = TableGrpc.newBlockingStub(channel);
-                var key = Key.newBuilder().setId("A").build();
-                var row = Row.newBuilder().setId("A").setCount(5).build();
-                assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
-                        () -> client.get(key)).getStatus().getCode());
-                assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
-                        () -> client.put(Row.getDefaultInstance())).getStatus().getCode());
-                client.put(row);
-                assertEquals(row, client.get(key));
-                var update = row.toBuilder().setName("a".repeat(9000)).build();
-                client.put(update);
-                assertEquals(update, client.get(key));
-                var all = SelectRow.getDefaultInstance();
-                assertEquals(java.util.List.of(update), client.select(all).getRowsList());
-                var invalid = SelectRow.newBuilder().setActive(SelectWhere.getDefaultInstance()).build();
-                assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
-                        () -> client.select(invalid)).getStatus().getCode());
-            } finally {
-                channel.shutdownNow().awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
-                server.shutdownNow().awaitTermination();
-            }
+    @Test public void unversionedDatabaseIsLeftIntact() throws Exception {
+        RocksDB.loadLibrary();
+        String path = temp.newFolder().toString();
+        byte[] key = "legacy".getBytes();
+        byte[] value = {1, 2, 3};
+        try (var db = RocksDB.open(path)) { db.put(key, value); }
+        assertThrows(IOException.class, () -> new RocksArrowRepository(path));
+        try (var db = RocksDB.open(path)) { assertArrayEquals(value, db.get(key)); }
+    }
+
+    @Test public void partialUpdatesPreserveOtherFields() throws Exception {
+        String path = temp.newFolder().toString();
+        var original = book("a").putFields("name", text("big")).putFields("active", flag(true)).build();
+        var expected = original.toBuilder().putFields("active", flag(false)).build();
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            store.create(CREATE);
+            store.put("books", original);
+            assertEquals(expected, store.update(patch("a").putFields("active", flag(false)).build()));
+            assertEquals(java.util.List.of(expected), store.select(query().build()).getRowsList());
+        }
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            assertEquals(expected, store.delete("books", "a"));
+        }
+        try (var store = new Store(new RocksArrowRepository(path))) {
+            assertNull(store.get("books", "a"));
         }
     }
 }

@@ -1,16 +1,12 @@
 package lab.storage;
 
+import lab.*;
+import static lab.Books.*;
+
 import com.sun.management.OperatingSystemMXBean;
 import com.sun.management.ThreadMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.*;
-import lab.Limit;
-import lab.Order;
-import lab.Row;
-import lab.SelectResult;
-import lab.SelectRow;
-import lab.SelectWhere;
-import lab.Value;
 
 public class ScanBenchmark {
     private static final OperatingSystemMXBean OS =
@@ -19,21 +15,21 @@ public class ScanBenchmark {
             (ThreadMXBean) ManagementFactory.getThreadMXBean();
     private static volatile SelectResult sink;
 
-    static SelectRow priceAbove(double price) {
-        return SelectRow.newBuilder().setPrice(SelectWhere.newBuilder().setType(SelectWhere.Type.GT)
+    static SelectRequest priceAbove(double price) {
+        return query().addWhere(Condition.newBuilder().setField("price").setType(Condition.Type.GT)
                 .addValues(Value.newBuilder().setDecimal(price))).build();
     }
 
-    static Map<String, SelectRow> queries() {
-        var queries = new LinkedHashMap<String, SelectRow>();
-        queries.put("all", SelectRow.getDefaultInstance());
+    static Map<String, SelectRequest> queries() {
+        var queries = new LinkedHashMap<String, SelectRequest>();
+        queries.put("all", query().build());
         queries.put("price50", priceAbove(50));
-        queries.put("active", SelectRow.newBuilder().setActive(SelectWhere.newBuilder()
+        queries.put("active", query().addWhere(Condition.newBuilder().setField("active")
                 .addValues(Value.newBuilder().setFlag(true))).build());
-        queries.put("name", SelectRow.newBuilder().setName(SelectWhere.newBuilder()
+        queries.put("name", query().addWhere(Condition.newBuilder().setField("name")
                 .addValues(Value.newBuilder().setText("Java"))).build());
         queries.put("price99", priceAbove(99));
-        queries.put("top10", SelectRow.newBuilder().addOrder(Order.newBuilder().setField(Order.Field.PRICE))
+        queries.put("top10", query().addOrder(Order.newBuilder().setField("price"))
                 .setLimit(Limit.newBuilder().setCount(10)).build());
         return queries;
     }
@@ -41,9 +37,9 @@ public class ScanBenchmark {
     static void populate(ArrowTable table, int size) {
         var random = new Random(42);
         for (int i = 0; i < size; i++) {
-            table.put(Row.newBuilder().setId("book-" + i).setCount(i)
-                    .setName(i % 10 == 0 ? "Java" : "Title " + i)
-                    .setActive(random.nextBoolean()).setPrice(random.nextDouble() * 100).build());
+            table.put(book("book-" + i).putFields("count", number(i))
+                    .putFields("name", text(i % 10 == 0 ? "Java" : "Title " + i))
+                    .putFields("active", flag(random.nextBoolean())).putFields("price", price(random.nextDouble() * 100)).build());
         }
     }
 
@@ -54,8 +50,10 @@ public class ScanBenchmark {
              var virtual = ExecutionMode.VIRTUAL_THREADS.scanner();
              var fixed = ExecutionMode.FIXED_THREAD_POOL.scanner()) {
             var scanners = List.of(seq, virtual, fixed);
-            for (int size : List.of(10000, 100000, 1000000)) {
-                try (var table = new ArrowTable()) {
+            var sizes = args.length == 0 ? List.of(10000, 100000)
+                    : java.util.Arrays.stream(args).map(Integer::parseInt).toList();
+            for (int size : sizes) {
+                try (var table = new ArrowTable(SCHEMA)) {
                     populate(table, size);
                     for (var entry : queries().entrySet()) {
                         var query = entry.getValue();

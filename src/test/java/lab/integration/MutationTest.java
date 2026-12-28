@@ -1,67 +1,52 @@
 package lab.integration;
 
 import io.grpc.*;
-import lab.Key;
-import lab.Main;
-import lab.Row;
-import lab.SelectRow;
-import lab.TableGrpc;
-import lab.UpdateRow;
+import lab.*;
 import lab.application.Store;
 import lab.storage.RocksArrowRepository;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-
+import static lab.Books.*;
 import static org.junit.Assert.*;
 
 public class MutationTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-    @Test public void partialUpdateAndDeleteSurviveRestart() throws Exception {
-        String path = temp.newFolder().toString();
-        Row book = Row.newBuilder().setId("book").setName("Java").setCount(3)
-                .setActive(true).setPrice(5).build();
-        var patch = UpdateRow.newBuilder().setId("book").setCount(0).setActive(false).build();
-        Row expected = book.toBuilder().setCount(0).setActive(false).build();
-        var all = SelectRow.getDefaultInstance();
-        try (Store store = new Store(new RocksArrowRepository(path))) {
-            store.put(book);
-            assertEquals(expected, store.update(patch));
-            assertEquals(java.util.List.of(expected), store.select(all).getRowsList());
-        }
-        try (Store store = new Store(new RocksArrowRepository(path))) {
-            assertEquals(expected, store.get("book"));
-            assertEquals(expected, store.delete("book"));
-            assertNull(store.get("book"));
-            assertEquals(0, store.select(all).getRowsCount());
-        }
-        try (Store store = new Store(new RocksArrowRepository(path))) {
-            assertNull(store.get("book"));
-            store.put(book);
-            assertEquals(java.util.List.of(book), store.select(all).getRowsList());
-        }
+    private void error(Status.Code code, Runnable call) {
+        assertEquals(code, assertThrows(StatusRuntimeException.class, call::run).getStatus().getCode());
     }
 
-    @Test public void grpcMutationsAndErrors() throws Exception {
-        try (Store store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
-            Server server = Main.start(store, 0);
+    @Test public void grpcCatalogAndCrud() throws Exception {
+        try (var store = new Store(new RocksArrowRepository(temp.newFolder().toString()))) {
+            var server = Main.start(store, 0);
             var channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort()).usePlaintext().build();
             try {
+                var catalog = CatalogGrpc.newBlockingStub(channel);
                 var client = TableGrpc.newBlockingStub(channel);
-                var key = Key.newBuilder().setId("a").build();
-                var patch = UpdateRow.newBuilder().setId("a").setName("").setPrice(0).build();
-                assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
-                        () -> client.update(patch)).getStatus().getCode());
-                var row = Row.newBuilder().setId("a").setCount(1).build();
-                client.put(row.toBuilder().setName("old").setPrice(4).build());
-                assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
-                        () -> client.update(UpdateRow.newBuilder().setId("a").build())).getStatus().getCode());
-                assertEquals(row, client.update(patch));
-                assertEquals(row, client.delete(key));
-                assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
-                        () -> client.delete(key)).getStatus().getCode());
-                assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
-                        () -> client.delete(Key.getDefaultInstance())).getStatus().getCode());
+                var table = TableRequest.newBuilder().setTable("books").build();
+                var key = RowKey.newBuilder().setTable("books").setId("1").build();
+                var row = book("1").putFields("count", number(3)).build();
+                var put = PutRequest.newBuilder().setTable("books").setRow(row).build();
+                error(Status.Code.NOT_FOUND, () -> client.put(put));
+                assertEquals(SCHEMA, catalog.createTable(CREATE));
+                error(Status.Code.ALREADY_EXISTS, () -> catalog.createTable(CREATE));
+                assertEquals(SCHEMA, catalog.describeTable(table));
+                assertEquals(SCHEMA, catalog.listTables(Empty.getDefaultInstance()).getTables(0));
+                error(Status.Code.INVALID_ARGUMENT, () -> client.put(put.toBuilder()
+                        .setRow(row.toBuilder().removeFields("name")).build()));
+                assertEquals(row, client.put(put));
+                assertEquals(row, client.get(key));
+                error(Status.Code.INVALID_ARGUMENT, () -> client.update(patch("1").build()));
+                error(Status.Code.INVALID_ARGUMENT, () -> client.update(patch("1").putFields("id", text("2")).build()));
+                var update = patch("1").putFields("count", number(0)).build();
+                assertEquals(book("1").build(), client.update(update));
+                assertEquals(1, client.select(query().build()).getRowsCount());
+                assertEquals(book("1").build(), client.delete(key));
+                error(Status.Code.NOT_FOUND, () -> client.update(update));
+                error(Status.Code.NOT_FOUND, () -> client.delete(key));
+                catalog.dropTable(table);
+                error(Status.Code.NOT_FOUND, () -> catalog.describeTable(table));
+                assertEquals(0, catalog.listTables(Empty.getDefaultInstance()).getTablesCount());
             } finally {
                 channel.shutdownNow();
                 server.shutdownNow();

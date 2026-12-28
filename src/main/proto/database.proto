@@ -1,77 +1,32 @@
 syntax = "proto3";
+
 package lab;
+
 option java_multiple_files = true;
 
-// One table. A put replaces the complete row, including default values.
-message Row {
-  string id = 1;
-  string name = 2;
-  int32 count = 3;
-  double price = 4;
-  bool active = 5;
-}
-message Key { string id = 1; }
+// --- Services ---
 
-// Omitted fields keep their current values, including when others are reset.
-message UpdateRow {
-  string id = 1;
-  optional string name = 2;
-  optional int32 count = 3;
-  optional double price = 4;
-  optional bool active = 5;
+service Catalog {
+  rpc CreateTable(CreateTableRequest) returns (TableSchema);
+  rpc ListTables(Empty) returns (TableList);
+  rpc DescribeTable(TableRequest) returns (TableSchema);
+  rpc DropTable(TableRequest) returns (Empty);
 }
 
 service Table {
-  rpc Meta(MetaRequest) returns (TableMeta);
-  rpc Update(UpdateRow) returns (Row);
-  rpc Delete(Key) returns (Row); // Returns the removed row.
-  rpc Put(Row) returns (Row);
-  rpc Get(Key) returns (Row);
-  rpc Select(SelectRow) returns (SelectResult);
+  rpc Put(PutRequest) returns (Row);
+  rpc Get(RowKey) returns (Row);
+  rpc Update(UpdateRequest) returns (Row);
+  rpc Delete(RowKey) returns (Row);
+  rpc Select(SelectRequest) returns (SelectResult);
+  rpc Meta(TableRequest) returns (TableMeta);
 }
 
-// Present filters are combined with AND. An empty request selects all rows.
-message SelectRow {
-  SelectWhere name = 1;
-  SelectWhere count = 2;
-  SelectWhere price = 3;
-  SelectWhere active = 4;
-  Limit limit = 5;
-  repeated Order order = 6; // First field has highest priority.
-}
+// --- Core data types ---
 
-message Limit {
-  optional int32 count = 1; // Omit for all remaining rows. Zero returns none.
-  int32 offset = 2; // Rows to skip after sorting.
-}
-
-message Order {
-  enum Field {
-    ID = 0;
-    NAME = 1;
-    COUNT = 2;
-    PRICE = 3;
-    ACTIVE = 4;
-  }
-  enum Direction {
-    ASC = 0;
-    DESC = 1;
-  }
-  Field field = 1;
-  Direction direction = 2;
-}
-
-message SelectWhere {
-  enum Type {
-    EQ = 0;
-    LT = 1;
-    LTE = 2;
-    GT = 3;
-    GTE = 4;
-  }
-  Type type = 1;
-  bool ne = 2; // Negate the whole condition, including the entire EQ list.
-  repeated Value values = 3; // EQ accepts one or more, ranges require one.
+message Row {
+  string id = 1;
+  map<string, Value> fields = 2;
 }
 
 // oneof preserves explicit zero, false and empty string values.
@@ -84,23 +39,112 @@ message Value {
   }
 }
 
+message TableSchema {
+  string table = 1;
+  repeated FieldDefinition fields = 2; // Includes id at position zero.
+  int64 table_id = 3;
+}
+
+message FieldDefinition {
+  string name = 1;
+  DataType type = 2;
+}
+
+enum DataType {
+  UNSPECIFIED = 0;
+  STRING = 1;
+  INT = 2;
+  DOUBLE = 3;
+  BOOLEAN = 4;
+}
+
+// --- Catalog and shared requests ---
+
+message CreateTableRequest {
+  string table = 1;
+  repeated FieldDefinition fields = 2; // The server adds id.
+}
+
+message TableRequest {
+  string table = 1;
+}
+
+message TableList {
+  repeated TableSchema tables = 1;
+}
+
+message Empty {}
+
+// --- Row operations ---
+
+// Row operations use tag 10 for the table to reject legacy single-table writes.
+message PutRequest {
+  string table = 10;
+  Row row = 11;
+}
+
+message RowKey {
+  string table = 10;
+  string id = 1;
+}
+
+// Only supplied fields change.
+message UpdateRequest {
+  string table = 10;
+  string id = 1;
+  map<string, Value> fields = 11;
+}
+
+// --- Queries ---
+
+message SelectRequest {
+  string table = 10;
+  repeated Condition where = 11; // All conditions must match.
+  repeated Order order = 6;
+  Limit limit = 5;
+}
+
 message SelectResult {
   repeated Row rows = 1;
 }
 
-message MetaRequest {}
+message Condition {
+  enum Type {
+    EQ = 0;
+    LT = 1;
+    LTE = 2;
+    GT = 3;
+    GTE = 4;
+  }
+
+  string field = 4;
+  Type type = 1;
+  bool ne = 2; // Negate the whole condition, including the entire EQ list.
+  repeated Value values = 3; // EQ accepts one or more, ranges require one.
+}
+
+message Order {
+  enum Direction {
+    ASC = 0;
+    DESC = 1;
+  }
+
+  string field = 1;
+  Direction direction = 2;
+}
+
+message Limit {
+  optional int32 count = 1; // Omit for all remaining rows. Zero returns none.
+  int32 offset = 2; // Rows to skip after sorting.
+}
+
+// --- Table metadata and compaction ---
 
 message TableMeta {
   CompactionConfig config = 1;
   TableStats current = 2;
   CompactionResult last_compaction = 3; // Absent until work or a failure.
   int64 last_check_epoch_ms = 4;
-}
-
-message CompactionConfig {
-  int64 interval_ms = 1;
-  double min_obsolete_ratio = 2;
-  int32 max_batches = 3;
 }
 
 message TableStats {
@@ -110,6 +154,12 @@ message TableStats {
   int32 batch_count = 4;
   int64 allocated_bytes = 5; // Arrow allocator only.
   double fragmentation = 6;
+}
+
+message CompactionConfig {
+  int64 interval_ms = 1;
+  double min_obsolete_ratio = 2;
+  int32 max_batches = 3;
 }
 
 message CompactionResult {

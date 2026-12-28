@@ -10,12 +10,22 @@ import lab.CompactionResult;
 import lab.Order;
 import lab.Row;
 import lab.SelectResult;
-import lab.SelectRow;
+import lab.SelectRequest;
+import lab.TableSchema;
+import org.apache.arrow.vector.types.pojo.Schema;
 import lab.TableStats;
 import org.apache.arrow.memory.RootAllocator;
 
 // Store holds the lock across changes to the index and live-row bitmaps.
 final class ArrowTable implements AutoCloseable {
+    private final TableSchema schema;
+    private final Schema arrowSchema;
+
+    ArrowTable(TableSchema schema) {
+        this.schema = schema;
+        arrowSchema = ArrowSchemaFactory.create(schema);
+    }
+
     private final RootAllocator memory = new RootAllocator();
     // IDs stay stable when a batch in the middle is removed.
     private LinkedHashMap<Integer, ArrowBatch> batches = new LinkedHashMap<>();
@@ -35,7 +45,7 @@ final class ArrowTable implements AutoCloseable {
 
     private RowPointer append(LinkedHashMap<Integer, ArrowBatch> target, Row row) {
         if (target.isEmpty() || target.lastEntry().getValue().isFull()) {
-            target.put(nextId++, new ArrowBatch(memory));
+            target.put(nextId++, new ArrowBatch(memory, arrowSchema));
         }
         var tail = target.lastEntry();
         return new RowPointer(tail.getKey(), tail.getValue().append(row));
@@ -107,8 +117,8 @@ final class ArrowTable implements AutoCloseable {
         if (p != null) batches.get(p.batchId()).invalidate(p.rowIndex());
     }
 
-    SelectResult select(SelectRow query, BatchScanner scanner) {
-        var matches = Filters.compile(query);
+    SelectResult select(SelectRequest query, BatchScanner scanner) {
+        var matches = Filters.compile(schema, query);
         var order = ordering(query);
         var limit = query.getLimit();
         if (limit.getOffset() < 0 || limit.getCount() < 0)
@@ -124,21 +134,15 @@ final class ArrowTable implements AutoCloseable {
         return SelectResult.newBuilder().addAllRows(rows.subList(start, start + count)).build();
     }
 
-    private static Comparator<Row> ordering(SelectRow query) {
+    private Comparator<Row> ordering(SelectRequest query) {
         Comparator<Row> byId = Comparator.comparing(Row::getIdBytes,
                 ByteString.unsignedLexicographicalComparator());
         if (query.getOrderCount() == 0) return byId;
 
         Comparator<Row> result = (a, b) -> 0;
         for (Order order : query.getOrderList()) {
-            Comparator<Row> column = switch (order.getField()) {
-                case ID -> byId;
-                case NAME -> Comparator.comparing(Row::getName);
-                case COUNT -> Comparator.comparingInt(Row::getCount);
-                case PRICE -> Comparator.comparingDouble(Row::getPrice);
-                case ACTIVE -> Comparator.comparing(Row::getActive);
-                case UNRECOGNIZED -> throw new IllegalArgumentException("Unknown order field");
-            };
+            Comparator<Row> column = order.getField().equals("id")
+                    ? byId : Filters.order(schema, order.getField());
             result = result.thenComparing(switch (order.getDirection()) {
                 case ASC -> column;
                 case DESC -> column.reversed();

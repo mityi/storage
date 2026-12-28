@@ -2,6 +2,8 @@ package lab.storage;
 
 import java.util.BitSet;
 import lab.Row;
+import lab.Value;
+import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.*;
 
@@ -11,20 +13,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class ArrowBatch implements AutoCloseable {
     static final int CAPACITY = 1024;
     private final BitSet liveRows = new BitSet(CAPACITY);
-    private final VarCharVector ids;
-    private final VarCharVector names;
-    private final IntVector counts;
-    private final Float8Vector prices;
-    private final BitVector flags;
     private final VectorSchemaRoot root;
 
-    ArrowBatch(BufferAllocator memory) {
-        ids = new VarCharVector("id", memory);
-        names = new VarCharVector("name", memory);
-        counts = new IntVector("count", memory);
-        prices = new Float8Vector("price", memory);
-        flags = new BitVector("active", memory);
-        root = VectorSchemaRoot.of(ids, names, counts, prices, flags);
+    ArrowBatch(BufferAllocator memory, Schema schema) {
+        root = VectorSchemaRoot.create(schema, memory);
     }
 
     int physicalCount() { return root.getRowCount(); }
@@ -37,25 +29,39 @@ final class ArrowBatch implements AutoCloseable {
     int append(Row row) {
         if (isFull()) throw new IllegalStateException("Batch is full");
         int i = root.getRowCount();
-        ids.setSafe(i, row.getIdBytes().toByteArray());
-        names.setSafe(i, row.getNameBytes().toByteArray());
-        counts.setSafe(i, row.getCount());
-        prices.setSafe(i, row.getPrice());
-        flags.setSafe(i, row.getActive() ? 1 : 0);
+        ((VarCharVector) root.getVector(0)).setSafe(i, row.getIdBytes().toByteArray());
+        for (int c = 1; c < root.getFieldVectors().size(); c++) {
+            var vector = root.getVector(c);
+            var value = row.getFieldsOrThrow(vector.getName());
+            switch (vector) {
+                case VarCharVector v -> v.setSafe(i, value.getTextBytes().toByteArray());
+                case IntVector v -> v.setSafe(i, value.getInteger());
+                case Float8Vector v -> v.setSafe(i, value.getDecimal());
+                case BitVector v -> v.setSafe(i, value.getFlag() ? 1 : 0);
+                default -> throw new IllegalStateException("Unsupported vector");
+            }
+        }
         root.setRowCount(i + 1);
         liveRows.set(i);
         return i;
     }
 
-    String name(int i) { return new String(names.get(i), UTF_8); }
-    int count(int i) { return counts.get(i); }
-    double price(int i) { return prices.get(i); }
-    boolean active(int i) { return flags.get(i) == 1; }
-
     Row read(int i) {
-        return Row.newBuilder().setId(new String(ids.get(i), UTF_8))
-                .setName(name(i)).setCount(count(i)).setPrice(price(i))
-                .setActive(active(i)).build();
+        var ids = (VarCharVector) root.getVector(0);
+        var row = Row.newBuilder().setId(new String(ids.get(i), UTF_8));
+        for (int c = 1; c < root.getFieldVectors().size(); c++) {
+            var vector = root.getVector(c);
+            var value = Value.newBuilder();
+            switch (vector) {
+                case VarCharVector v -> value.setText(new String(v.get(i), UTF_8));
+                case IntVector v -> value.setInteger(v.get(i));
+                case Float8Vector v -> value.setDecimal(v.get(i));
+                case BitVector v -> value.setFlag(v.get(i) == 1);
+                default -> throw new IllegalStateException("Unsupported vector");
+            }
+            row.putFields(vector.getName(), value.build());
+        }
+        return row.build();
     }
 
     // Borrowed for synchronous IPC. The caller must not modify or close the root.
@@ -64,7 +70,7 @@ final class ArrowBatch implements AutoCloseable {
     // A compact snapshot contains only live rows. Retain the reader's buffers
     // before it advances to the next batch.
     void loadDense(VectorSchemaRoot source) {
-        if (physicalCount() != 0 || source.getRowCount() > CAPACITY)
+        if (!root.getSchema().equals(source.getSchema()) || physicalCount() != 0 || source.getRowCount() > CAPACITY)
             throw new IllegalArgumentException("Expected an empty target and one batch");
         try (var record = new VectorUnloader(source).getRecordBatch()) {
             new VectorLoader(root).load(record);

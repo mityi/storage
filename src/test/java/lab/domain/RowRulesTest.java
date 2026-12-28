@@ -1,22 +1,23 @@
 package lab.domain;
 
-import lab.Row;
-import lab.UpdateRow;
+import lab.*;
 import org.junit.Test;
-
+import static lab.Books.*;
 import static org.junit.Assert.*;
 
 public class RowRulesTest {
-    @Test public void omittedFieldsSurviveExplicitDefaults() {
-        Row original = Row.newBuilder().setId("1").setName("Book").setActive(true).build();
-        UpdateRow patch = UpdateRow.newBuilder().setId("1").setActive(false).build();
-        RowRules.validatePatch(patch);
-        assertEquals(original.toBuilder().setActive(false).build(), RowRules.apply(original, patch));
+    @Test public void automaticIdAndInvalidSchemas() {
+        assertEquals(field("id", DataType.STRING), SCHEMA.getFields(0));
+        for (var bad : new FieldDefinition[]{field("id", DataType.INT), field("ID", DataType.STRING),
+                field("name", DataType.STRING), field("", DataType.STRING), field("x", DataType.UNSPECIFIED)})
+            assertThrows(IllegalArgumentException.class, () -> RowRules.define(CREATE.toBuilder().addFields(bad).build(), 2));
     }
 
-    @Test public void rejectBlankKeysAndEmptyPatches() {
-        assertThrows(IllegalArgumentException.class, () -> RowRules.validateId(" "));
-        assertThrows(IllegalArgumentException.class, () ->
-                RowRules.validatePatch(UpdateRow.newBuilder().setId("1").build()));
+    @Test public void rejectMissingUnknownAndMistypedFields() {
+        RowRules.validate(SCHEMA, book("a").build());
+        for (var bad : new Row.Builder[]{book(" "), book("a").removeFields("count"),
+                book("a").putFields("price", number(1)), book("a").putFields("extra", flag(false)),
+                book("a").putFields("name", Value.getDefaultInstance()), book("a").putFields("id", text("b"))})
+            assertThrows(IllegalArgumentException.class, () -> RowRules.validate(SCHEMA, bad.build()));
     }
 }

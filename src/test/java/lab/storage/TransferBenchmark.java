@@ -1,12 +1,14 @@
 package lab.storage;
 
+import lab.*;
+import static lab.Books.*;
+
 import com.sun.management.ThreadMXBean;
 import java.io.*;
 import java.lang.management.ManagementFactory;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
-import lab.Row;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.VarCharVector;
@@ -18,12 +20,12 @@ public class TransferBenchmark {
             (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
     static Row book(int i) {
-        return Row.newBuilder().setId("book-" + i).setName(i % 10 == 0 ? "Java 猫" : "Title " + i)
-                .setCount(i - 10).setPrice((i * 73 % 10000) / 100.0).setActive(i % 3 != 0).build();
+        return Books.book("book-" + i).putFields("name", text(i % 10 == 0 ? "Java 猫" : "Title " + i))
+                .putFields("count", number(i - 10)).putFields("price", price((i * 73 % 10000) / 100.0)).putFields("active", flag(i % 3 != 0)).build();
     }
 
     static ArrowBatch writable(List<ArrowBatch> batches, BufferAllocator memory) {
-        if (batches.isEmpty() || batches.getLast().isFull()) batches.add(new ArrowBatch(memory));
+        if (batches.isEmpty() || batches.getLast().isFull()) batches.add(new ArrowBatch(memory, ArrowSchemaFactory.create(SCHEMA)));
         return batches.getLast();
     }
 
@@ -31,7 +33,7 @@ public class TransferBenchmark {
         for (int i = 0; i < size; i++) {
             var batch = writable(source, memory);
             var row = book(i);
-            if (fragmented) batch.invalidate(batch.append(row.toBuilder().setCount(-999).build()));
+            if (fragmented) batch.invalidate(batch.append(row.toBuilder().putFields("count", number(-999)).build()));
             batch.append(row);
         }
     }
@@ -100,7 +102,9 @@ public class TransferBenchmark {
             sender.setTcpNoDelay(true);
             receiver.setSoTimeout(30000);
             var codecs = TransferCodec.values();
-            for (int size : List.of(1024, 10000, 100000, 1000000)) {
+            var sizes = args.length == 0 ? List.of(1024, 10000, 100000)
+                    : java.util.Arrays.stream(args).map(Integer::parseInt).toList();
+            for (int size : sizes) {
                 for (boolean fragmented : List.of(false, true)) {
                     try (var memory = new RootAllocator()) {
                         var source = new ArrayList<ArrowBatch>();

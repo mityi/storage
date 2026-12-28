@@ -2,6 +2,7 @@
 build/
 bin/
 data/
+data-v2/
 bin/
 
 *.class

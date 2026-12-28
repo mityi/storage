@@ -1,0 +1,54 @@
+syntax = "proto3";
+package lab;
+option java_multiple_files = true;
+
+// One table. A put replaces the complete row, including default values.
+message Row {
+  string id = 1;
+  string name = 2;
+  int32 count = 3;
+  double price = 4;
+  bool active = 5;
+}
+message Key { string id = 1; }
+
+service Table {
+  rpc Put(Row) returns (Row);
+  rpc Get(Key) returns (Row);
+  rpc Select(SelectRow) returns (SelectResult);
+}
+
+// Present fields are combined with AND. An empty request selects all rows.
+message SelectRow {
+  SelectWhere name = 1;
+  SelectWhere count = 2;
+  SelectWhere price = 3;
+  SelectWhere active = 4;
+}
+
+message SelectWhere {
+  enum Type {
+    EQ = 0;
+    LT = 1;
+    LTE = 2;
+    GT = 3;
+    GTE = 4;
+  }
+  Type type = 1;
+  bool ne = 2; // Negate the whole condition, including the entire EQ list.
+  repeated Value values = 3; // EQ accepts one or more, ranges require one.
+}
+
+// oneof preserves explicit zero, false and empty string values.
+message Value {
+  oneof kind {
+    string text = 1;
+    int32 integer = 2;
+    double decimal = 3;
+    bool flag = 4;
+  }
+}
+
+message SelectResult {
+  repeated Row rows = 1;
+}

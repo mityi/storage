@@ -118,20 +118,21 @@ final class ArrowTable implements AutoCloseable {
     }
 
     SelectResult select(SelectRequest query, BatchScanner scanner) {
-        var matches = Filters.compile(schema, query);
+        var plan = Filters.compile(schema, query);
         var order = ordering(query);
         var limit = query.getLimit();
         if (limit.getOffset() < 0 || limit.getCount() < 0)
             throw new IllegalArgumentException("Limit count and offset must be nonnegative");
         if (limit.hasCount() && limit.getCount() == 0) return SelectResult.getDefaultInstance();
 
-        var rows = scanner.scan(batches.values(), matches);
-        // A page is meaningful only after all matching rows are ordered.
+        var candidates = batches.values().stream().filter(plan.mayMatch()).toList();
+        if (limit.hasCount() || limit.getOffset() > 0)
+            return Page.read(schema, query, scanner.positions(candidates, plan.matches()));
+
+        // With no pagination every match is returned. Build rows in parallel.
+        var rows = scanner.scan(candidates, plan.matches());
         rows.sort(order);
-        int start = Math.min(limit.getOffset(), rows.size());
-        int remaining = rows.size() - start;
-        int count = limit.hasCount() ? Math.min(limit.getCount(), remaining) : remaining;
-        return SelectResult.newBuilder().addAllRows(rows.subList(start, start + count)).build();
+        return SelectResult.newBuilder().addAllRows(rows).build();
     }
 
     private Comparator<Row> ordering(SelectRequest query) {

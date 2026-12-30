@@ -14,9 +14,18 @@ final class ArrowBatch implements AutoCloseable {
     static final int CAPACITY = 1024;
     private final BitSet liveRows = new BitSet(CAPACITY);
     private final VectorSchemaRoot root;
+    private final Bounds[] bounds;
+    private boolean imported;
+
+    boolean mayMatch(int column, lab.Condition filter) {
+        // IPC batches do not carry MiniDB statistics.
+        return imported || bounds[column].mayMatch(filter);
+    }
 
     ArrowBatch(BufferAllocator memory, Schema schema) {
         root = VectorSchemaRoot.create(schema, memory);
+        bounds = new Bounds[schema.getFields().size()];
+        java.util.Arrays.setAll(bounds, i -> new Bounds());
     }
 
     int physicalCount() { return root.getRowCount(); }
@@ -29,10 +38,12 @@ final class ArrowBatch implements AutoCloseable {
     int append(Row row) {
         if (isFull()) throw new IllegalStateException("Batch is full");
         int i = root.getRowCount();
+        bounds[0].include(Value.newBuilder().setText(row.getId()).build());
         ((VarCharVector) root.getVector(0)).setSafe(i, row.getIdBytes().toByteArray());
         for (int c = 1; c < root.getFieldVectors().size(); c++) {
             var vector = root.getVector(c);
             var value = row.getFieldsOrThrow(vector.getName());
+            bounds[c].include(value);
             switch (vector) {
                 case VarCharVector v -> v.setSafe(i, value.getTextBytes().toByteArray());
                 case IntVector v -> v.setSafe(i, value.getInteger());
@@ -75,6 +86,7 @@ final class ArrowBatch implements AutoCloseable {
         try (var record = new VectorUnloader(source).getRecordBatch()) {
             new VectorLoader(root).load(record);
         }
+        imported = true;
         liveRows.set(0, physicalCount());
     }
 

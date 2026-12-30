@@ -49,3 +49,17 @@ tasks.register('transferBenchmark', JavaExec) {
     jvmArgs application.applicationDefaultJvmArgs
     maxHeapSize = '4g'
 }
+
+// Resolve the SQL drivers only when running the comparison.
+configurations { comparisonDrivers }
+dependencies {
+    comparisonDrivers 'org.duckdb:duckdb_jdbc:1.4.3.0'
+    comparisonDrivers 'org.xerial:sqlite-jdbc:3.51.1.0'
+}
+tasks.register('compare', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath + configurations.comparisonDrivers
+    mainClass = 'lab.storage.Compare'
+    jvmArgs application.applicationDefaultJvmArgs
+    maxHeapSize = '4g'
+}

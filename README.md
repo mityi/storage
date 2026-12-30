@@ -141,9 +141,43 @@ writes between requests may change page boundaries.
    slot. Deletes clear the live bit. Get follows the current pointer.
 5. [Filters](src/main/java/lab/storage/Filters.java) resolves column positions
    once per query, even for empty tables. [BatchScanner](src/main/java/lab/storage/BatchScanner.java)
-   visits live positions and builds named rows only for matches. Zero or one
-   batch runs on the caller. Multiple batches use a virtual thread per batch.
-   Workers finish before the lock is released. Sorting and paging are global.
+   scans surviving batches, using a virtual thread per batch when more than one
+   survives. Workers finish before the store lock is released.
+
+## Stage 5 — query execution
+
+Follow [ArrowTable.select](src/main/java/lab/storage/ArrowTable.java) for
+the full path. The RPC and persisted format stay the same.
+
+1. **Batch pruning.** [Bounds](src/main/java/lab/storage/Bounds.java) keeps
+   a minimum and maximum for each column, including ID. Appends widen them.
+   A batch is skipped if any AND condition cannot match. A surviving batch
+   still needs exact filtering. For example, count >= 9900 skips nine batches
+   if 10,000 rows arrive in count order. Random prices spread across every
+   batch may yield no skips. Deletes can leave conservative bounds until
+   compaction. Reload and compaction rebuild bounds as they append. IPC
+   imports without statistics fall back to scanning.
+2. **Top-K.** For a limited query, workers return a bitmap of matching
+   positions per surviving batch. [Page](src/main/java/lab/storage/Page.java)
+   uses a single worst-first heap of references to Arrow slots. For LIMIT 10
+   OFFSET 5, K is 15. Each candidate competes with the worst retained slot.
+   The final ten are read in reverse heap order, leaving five skipped slots.
+   The comparator follows all requested directions and breaks ties by ID.
+3. **Delayed materialization.** Comparisons access Arrow sort columns directly.
+   Only the final page becomes full Protobuf rows. Without pagination all
+   matches are returned, so workers build rows directly and the caller sorts
+   the complete result. LIMIT 0 validates the request and skips the scan.
+
+With M matches, the heap retains up to min(M, K) slots and takes O(M log(K+1))
+comparison work for positive K. Workers still scan surviving batches and
+allocate match bitmaps. Deep offsets and offset-only requests can retain most
+or all matches. String comparisons can allocate decoded strings. The bounds
+also add write work and Java heap use outside the Arrow allocator metric.
+
+[QueryPlanTest](src/test/java/lab/storage/QueryPlanTest.java) checks pruning
+boundaries, negation, special floating-point values, updates and page equality
+against full sorting before and after compaction.
+
 
 ## Background compaction
 
@@ -196,18 +230,21 @@ Java 25.0.1, 12 JVM-visible processors, 4 GiB maximum heap.
 
 | Rows | Query | Sequential | Virtual threads | Fixed pool |
 | ---: | --- | ---: | ---: | ---: |
-| 10,000 | all | 4.457 | 2.299 | 3.171 |
-| 10,000 | price50 | 2.078 | 2.195 | 2.326 |
-| 10,000 | active | 2.444 | 2.308 | 2.127 |
-| 10,000 | name | 0.678 | 0.691 | 0.727 |
-| 10,000 | price99 | 0.167 | 0.170 | 0.158 |
-| 10,000 | top10 | 8.202 | 6.754 | 7.423 |
-| 100,000 | all | 42.851 | 25.327 | 26.350 |
-| 100,000 | price50 | 21.639 | 12.147 | 12.738 |
-| 100,000 | active | 19.716 | 9.702 | 9.314 |
-| 100,000 | name | 6.654 | 2.188 | 2.265 |
-| 100,000 | price99 | 1.790 | 0.531 | 0.555 |
-| 100,000 | top10 | 114.901 | 96.814 | 100.174 |
+| 10,000 | all | 3.289 | 1.442 | 1.446 |
+| 10,000 | price50 | 1.492 | 0.596 | 0.677 |
+| 10,000 | active | 1.594 | 0.648 | 0.633 |
+| 10,000 | name | 0.577 | 0.198 | 0.202 |
+| 10,000 | price99 | 0.167 | 0.090 | 0.090 |
+| 10,000 | top10 | 0.195 | 0.204 | 0.194 |
+| 100,000 | all | 33.395 | 16.078 | 16.431 |
+| 100,000 | price50 | 19.920 | 9.459 | 8.940 |
+| 100,000 | active | 20.132 | 9.067 | 8.657 |
+| 100,000 | name | 6.879 | 2.242 | 2.213 |
+| 100,000 | price99 | 1.731 | 0.393 | 0.388 |
+| 100,000 | top10 | 1.732 | 1.473 | 1.514 |
+
+
+Transfer results below are from stage 4.7, before batch statistics were added.
 
 | Live rows | Layout | Protobuf rows | Protobuf batches | Arrow IPC |
 | ---: | --- | ---: | ---: | ---: |
@@ -224,14 +261,49 @@ at 100,000 rows to bound temporary heap use. Larger sizes are opt-in.
 Local medians cannot establish a 7 ms latency guarantee. Measure tail latency
 with representative payloads and concurrent requests before deployment.
 
+### SQLite and DuckDB comparison
+
+Run `./gradlew -q compare > compare.csv` with Java 25. This task alone
+resolves the SQLite and DuckDB JDBC drivers. [Compare](src/test/java/lab/storage/Compare.java)
+uses 10,000 synthetic rows (seed 42), a temporary MiniDB directory and
+in-memory SQL tables. It checks ordered Protobuf result equality before
+timing. Both SQL engines have a primary key. SQLite+index adds (price,id).
+The clustered query uses count >= 9900 with ascending insertion order.
+The price99 filter has random input. Top10 orders by price then ID.
+
+Milliseconds per call, median of 75 round averages across three fresh JVMs.
+Each JVM ran 35 warm-up rounds then 25 measured rounds, with 200 repeated
+same-key lookups or three selects per round. Before uses MiniDB revision
+25a07f4 with the same harness. The SQL columns come from the stage 5 runs.
+
+| Query | MiniDB before | MiniDB stage 5 | SQLite 3.51.1 | SQLite + index | DuckDB 1.4.3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| get | 0.00088 | 0.00092 | 0.00267 | 0.00279 | 0.09778 |
+| all | 1.53974 | 1.48708 | 9.66574 | 9.68706 | 9.87835 |
+| price99 | 0.07287 | 0.08349 | 0.63165 | 0.63454 | 0.31081 |
+| top10 | 5.22303 | 0.20475 | 0.41314 | 0.01272 | 0.42532 |
+| clustered | 0.08449 | 0.04403 | 0.56664 | 0.56542 | 0.21419 |
+
+
+Top10 took about 25 times less time with the bounded heap and delayed row
+construction. SQLite with a matching index still wins because it can read
+the first ten entries in order. Pruning roughly halved the clustered query
+time. Random price99 rose from 0.073 to 0.083 ms. With only five warm-up
+rounds its stage 5 medians ranged from 0.15 to 0.94 ms across JVMs.
+
+These are single-client reads including JDBC conversion to Protobuf for SQL.
+They exclude ingestion, network calls and index maintenance. Fixed engine
+order, JIT compilation and garbage collection can affect results. Round
+averages hide individual slow calls and cannot establish p99 latency.
+
 ## Limits and future work
 
 - All tables and indexes must fit in memory. Loading costs grow with total
   rows. A row-count cap does not bound string bytes. Future work includes
   memory budgets, eviction and snapshot-based scans of disk-backed batches.
-- Select visits all live rows and sorts all matches before limiting. Large
-  responses can exceed gRPC limits. Batch min/max statistics, secondary
-  indexes, Top-K selection and bounded streaming are possible next steps.
+- No secondary indexes yet. Even Top-K examines all surviving live slots.
+  Consider an ordered index for frequent sort keys and streaming for large
+  responses that can exceed gRPC limits.
 - The global lock makes operations simple but serializes independent tables.
   Per-table locks would need safe coordination with DropTable and shutdown.
 - The default RocksDB write options do not guarantee survival of power loss.

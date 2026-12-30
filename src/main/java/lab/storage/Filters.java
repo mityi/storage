@@ -10,7 +10,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class Filters {
     // Resolve names and validate operands once, even for an empty table.
-    static BiPredicate<ArrowBatch, Integer> compile(TableSchema schema, SelectRequest request) {
+    record Plan(Predicate<ArrowBatch> mayMatch, BiPredicate<ArrowBatch, Integer> matches) {}
+
+    static Plan compile(TableSchema schema, SelectRequest request) {
+        var checks = new ArrayList<Predicate<ArrowBatch>>();
         var conditions = new ArrayList<BiPredicate<ArrowBatch, Integer>>();
         for (var condition : request.getWhereList()) {
             int c = RowRules.column(schema, condition.getField());
@@ -22,6 +25,7 @@ final class Filters {
             if (condition.getValuesCount() == 0 || (op != Condition.Type.EQ && condition.getValuesCount() != 1))
                 throw new IllegalArgumentException("EQ needs values, ranges need one value");
             for (var value : condition.getValuesList()) RowRules.checkType(field, value);
+            checks.add(batch -> batch.mayMatch(c, condition));
             conditions.add(switch (field.getType()) {
                 case STRING -> test(condition, Value::getText,
                         (b, i) -> new String(((VarCharVector)b.vectors().getVector(c)).get(i), UTF_8));
@@ -31,10 +35,13 @@ final class Filters {
                 default -> throw new IllegalArgumentException("Unknown type");
             });
         }
-        return (batch, i) -> {
+        return new Plan(batch -> {
+            for (var check : checks) if (!check.test(batch)) return false;
+            return batch.liveCount() > 0;
+        }, (batch, i) -> {
             for (var condition : conditions) if (!condition.test(batch, i)) return false;
             return true;
-        };
+        });
     }
 
     private static <T extends Comparable<T>> BiPredicate<ArrowBatch, Integer> test(
